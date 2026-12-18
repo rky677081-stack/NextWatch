@@ -5,7 +5,7 @@ if (!process.env.TMDB_API_KEY) {
 const path = require("path");
 const express = require("express");
 const helmet = require("helmet");
-const rateLimit = require("express-rate-limit");
+const { rateLimit } = require("express-rate-limit");
 const { TmdbClient, TmdbError } = require("./lib/tmdbClient");
 
 const app = express();
