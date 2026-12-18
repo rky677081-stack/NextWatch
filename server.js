@@ -1,4 +1,7 @@
 require("dotenv").config();
+if (!process.env.TMDB_API_KEY) {
+  require("dotenv").config({ path: "/etc/secrets/.env" });
+}
 const path = require("path");
 const express = require("express");
 const helmet = require("helmet");
