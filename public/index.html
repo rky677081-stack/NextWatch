@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NextWatch — What To Watch</title>
+  <link id="favicon-link" rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-category="movies">
+  <!-- Single Fixed Dynamic Background Layer -->
+  <div class="bg-layer" aria-hidden="true">
+    <div id="bg-gradient" class="bg-gradient"></div>
+    <canvas id="bg-particles" class="bg-particles"></canvas>
+    <div class="bg-overlay"></div>
+  </div>
+
+  <div class="app-shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand">
+          <svg
+            id="brand-icon"
+            class="brand-icon"
+            viewBox="0 0 40 36"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect class="logo-screen" x="2" y="5" width="31" height="25" rx="7" />
+            <path class="logo-play" d="M14 11.5L24.5 17.5L14 23.5V11.5Z" />
+            <path class="logo-sparkle" d="M33 2L34.4 6.1L38.5 7.5L34.4 8.9L33 13L31.6 8.9L27.5 7.5L31.6 6.1L33 2Z" />
+          </svg>
+          <div class="brand-text">
+            <h1 class="brand-title">NextWatch</h1>
+            <p class="brand-subtitle">Movies, Web Series, K-Dramas &amp; C-Dramas</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button
+            id="watch-later-open"
+            type="button"
+            class="btn btn-secondary watch-later-trigger"
+            aria-haspopup="dialog"
+            aria-controls="watch-later-drawer"
+          >
+            <span>Watch later</span>
+            <span id="watch-later-count" class="badge">0</span>
+          </button>
+
+          <button
+            id="theme-toggle"
+            type="button"
+            class="btn btn-icon"
+            aria-label="Switch to dark mode"
+            title="Toggle light/dark theme"
+          >
+            <span id="theme-icon" aria-hidden="true">🌙</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Category Tabs -->
+      <nav class="category-tabs" role="tablist" aria-label="Title categories">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-category="movies" type="button">
+          Movies
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-category="series" type="button">
+          Web Series
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-category="kdrama" type="button">
+          K-Dramas
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-category="cdrama" type="button">
+          C-Dramas
+        </button>
+      </nav>
+    </header>
+
+    <main class="main-content">
+      <!-- Search & Genre Controls -->
+      <section class="control-panel card-surface" aria-label="Find and filter titles">
+        <form id="search-form" class="search-row" role="search">
+          <label for="search-input" class="sr-only">Search titles in current tab</label>
+          <div class="search-input-wrap">
+            <input
+              id="search-input"
+              type="search"
+              placeholder="Search Movies by name..."
+              autocomplete="off"
+            />
+          </div>
+          <button type="submit" class="btn btn-secondary">Search</button>
+          <button id="clear-search-btn" type="button" class="btn btn-ghost hidden">Clear</button>
+        </form>
+
+        <div class="genre-section">
+          <div class="genre-header">
+            <h2 class="section-label">Pick one or more types</h2>
+            <span id="seen-counter" class="seen-counter hidden"></span>
+          </div>
+
+          <div id="genre-list" class="genre-grid" aria-live="polite">
+            <!-- Populated dynamically -->
+          </div>
+
+          <!-- Selected Types Summary -->
+          <div id="selected-bar" class="selected-bar hidden" aria-live="polite">
+            <span class="selected-label">Selected:</span>
+            <div id="selected-chips" class="selected-chips"></div>
+            <button id="clear-genres-btn" type="button" class="btn-link">Clear all</button>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="suggest-btn" type="button" class="btn btn-primary">
+            Suggest
+          </button>
+          <button id="show-another-btn" type="button" class="btn btn-secondary hidden">
+            Show another
+          </button>
+          <button id="reset-seen-btn" type="button" class="btn btn-ghost hidden">
+            Reset seen in tab
+          </button>
+          <div class="region-wrap">
+            <label for="region-select" class="region-label">OTT Region</label>
+            <select id="region-select" class="region-select" aria-label="OTT streaming region">
+              <option value="IN">India (IN)</option>
+              <option value="US">United States (US)</option>
+              <option value="GB">United Kingdom (GB)</option>
+              <option value="CA">Canada (CA)</option>
+              <option value="AU">Australia (AU)</option>
+              <option value="SG">Singapore (SG)</option>
+              <option value="KR">South Korea (KR)</option>
+              <option value="JP">Japan (JP)</option>
+            </select>
+          </div>
+        </div>
+
+        <p id="validation-msg" class="validation-msg hidden" role="alert"></p>
+      </section>
+
+      <!-- Warning / Cached Fallback Banner -->
+      <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
+
+      <!-- Confirmed OTT Platforms on Page -->
+      <section id="ott-showcase" class="ott-showcase card-surface" aria-label="OTT streaming platforms">
+        <div class="ott-showcase-header">
+          <h2 id="ott-showcase-title" class="section-label">OTT Platforms</h2>
+          <span class="seen-counter">Click any platform to open</span>
+        </div>
+        <div id="ott-showcase-list" class="ott-showcase-grid"></div>
+      </section>
+
+      <!-- Results Area -->
+      <section class="results-section" aria-label="Suggestions">
+        <div id="results-header" class="results-header hidden">
+          <h2 id="results-heading" class="results-heading"></h2>
+          <p id="results-subheading" class="results-subheading"></p>
+        </div>
+
+        <div id="results-grid" class="results-grid" aria-live="polite"></div>
+
+        <div id="empty-state" class="empty-state card-surface">
+          <p class="empty-title">Ready when you are</p>
+          <p class="empty-desc">
+            Choose one or more types above and click <strong>Suggest</strong>, or search for a title by name.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>
+        Data and images come from
+        <a href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer">TMDB</a>.
+        This product uses the TMDB API but is not endorsed or certified by TMDB.
+      </p>
+    </footer>
+  </div>
+
+  <!-- Watch Later Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside
+    id="watch-later-drawer"
+    class="watch-later-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawer-title"
+    aria-hidden="true"
+  >
+    <div class="drawer-header">
+      <h2 id="drawer-title">Watch later</h2>
+      <button id="watch-later-close" type="button" class="btn btn-icon" aria-label="Close Watch later">
+        ✕
+      </button>
+    </div>
+    <div id="watch-later-body" class="drawer-body"></div>
+  </aside>
+
+  <script src="/backdrop.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

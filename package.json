@@ -1,0 +1,22 @@
+{
+  "name": "what-to-watch",
+  "version": "1.0.0",
+  "description": "A clean recommendation website for Movies, Web Series, K-Dramas, and C-Dramas powered by TMDB.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [
+    "tmdb",
+    "movies",
+    "tv",
+    "kdrama",
+    "cdrama",
+    "recommendations"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}
