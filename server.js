@@ -1,10 +1,16 @@
 require("dotenv").config();
 const path = require("path");
 const express = require("express");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
 const { TmdbClient, TmdbError } = require("./lib/tmdbClient");
 
 const app = express();
+const IS_PROD = process.env.NODE_ENV === "production";
+app.set("env", IS_PROD ? "production" : "development");
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
+
 const PORT = Number(process.env.PORT) || 4000;
 const tmdb = new TmdbClient(process.env.TMDB_API_KEY);
 
@@ -14,57 +20,75 @@ const MAX_SUGGESTIONS = 6;
 const DEFAULT_REGION = "IN";
 const MAX_GENRES_PARAM = 20;
 const MAX_EXCLUDE_PARAM = 500;
-const MAX_SEARCH_QUERY_LEN = 120;
-const RATE_LIMIT_WINDOW_MS = 60 * 1000;
-const RATE_LIMIT_MAX_REQUESTS = 90;
-const rateLimitStore = new Map();
+const MAX_SEARCH_QUERY_LEN = 100;
+const MAX_ID_VALUE = 100000000;
+const MAX_PAGE_VALUE = 500;
 
-function securityHeadersMiddleware(_req, res, next) {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-  res.setHeader(
-    "Content-Security-Policy",
-    [
-      "default-src 'self'",
-      "script-src 'self'",
-      "style-src 'self'",
-      "img-src 'self' https://image.tmdb.org data:",
-      "connect-src 'self'",
-      "object-src 'none'",
-      "base-uri 'self'",
-      "frame-ancestors 'none'",
-      "form-action 'self'",
-    ].join("; ")
-  );
-  next();
-}
-
-function apiRateLimiter(req, res, next) {
-  const now = Date.now();
-  const key = req.ip || req.socket?.remoteAddress || "unknown";
-  const record = rateLimitStore.get(key);
-
-  if (!record || now - record.windowStart >= RATE_LIMIT_WINDOW_MS) {
-    if (rateLimitStore.size > 2000) {
-      rateLimitStore.clear();
-    }
-    rateLimitStore.set(key, { windowStart: now, count: 1 });
-    return next();
-  }
-
-  record.count += 1;
-  if (record.count > RATE_LIMIT_MAX_REQUESTS) {
-    return res.status(429).json({
-      error: "Too many requests. Please wait a moment and try again.",
-      code: "RATE_LIMITED",
-    });
+// Enforce HTTPS in online production behind reverse proxies
+app.use((req, res, next) => {
+  if (IS_PROD && req.headers["x-forwarded-proto"] === "http") {
+    return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
   }
   return next();
-}
+});
 
-app.use(securityHeadersMiddleware);
+// Security headers via Helmet
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'", "https://image.tmdb.org", "data:"],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+  })
+);
+
+// Limit request body size to 10 KB
+app.use(express.json({ limit: "10kb" }));
+app.use(express.urlencoded({ extended: false, limit: "10kb" }));
+
+// Strict same-origin CORS policy (never uses "*")
+app.use("/api/", (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    const host = req.headers.host;
+    const allowedOrigins = new Set([`http://${host}`, `https://${host}`]);
+    if (process.env.ALLOWED_ORIGIN) {
+      allowedOrigins.add(process.env.ALLOWED_ORIGIN);
+    }
+    if (!allowedOrigins.has(origin)) {
+      return res.status(403).json({ error: "Cross-origin requests are not allowed." });
+    }
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  }
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+  return next();
+});
+
+// Rate limit: max 60 requests per minute per visitor IP
+const apiRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: "Too many requests. Please wait a minute and try again.",
+    code: "RATE_LIMITED",
+  },
+});
 
 const CATEGORIES = {
   movies: {
@@ -128,18 +152,79 @@ function getCategory(key) {
   return CATEGORIES[key];
 }
 
-function parseIntList(raw, maxItems = 50) {
-  if (!raw || typeof raw !== "string") return [];
-  const parsed = Array.from(
-    new Set(
-      raw
-        .split(",")
-        .slice(0, maxItems * 2)
-        .map((v) => Number.parseInt(v.trim(), 10))
-        .filter((n) => Number.isInteger(n) && n > 0)
-    )
-  );
-  return parsed.slice(0, maxItems);
+function parseStrictIntList(raw, maxItems = 50, maxValue = MAX_ID_VALUE) {
+  if (raw === undefined || raw === "") {
+    return { ok: true, values: [] };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Invalid number list." };
+  }
+  const tokens = raw.split(",");
+  if (tokens.length > maxItems) {
+    return { ok: false, error: `Too many items (maximum ${maxItems}).` };
+  }
+  const result = [];
+  const seen = new Set();
+  for (const token of tokens) {
+    const trimmed = token.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, error: "Invalid ID value. Whole numbers only." };
+    }
+    const num = Number(trimmed);
+    if (!Number.isSafeInteger(num) || num < 1 || num > maxValue) {
+      return { ok: false, error: "ID value is out of allowed range." };
+    }
+    if (!seen.has(num)) {
+      seen.add(num);
+      result.push(num);
+    }
+  }
+  return { ok: true, values: result };
+}
+
+function parseStrictPage(raw) {
+  if (raw === undefined || raw === "") {
+    return { ok: true, page: 1 };
+  }
+  if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) {
+    return { ok: false, error: "Invalid page number." };
+  }
+  const page = Number(raw.trim());
+  if (!Number.isSafeInteger(page) || page < 1 || page > MAX_PAGE_VALUE) {
+    return { ok: false, error: `Page number must be between 1 and ${MAX_PAGE_VALUE}.` };
+  }
+  return { ok: true, page };
+}
+
+function parseStrictRegion(raw) {
+  if (raw === undefined || raw === "") {
+    return { ok: true, region: DEFAULT_REGION };
+  }
+  if (typeof raw !== "string" || !/^[A-Za-z]{2}$/.test(raw.trim())) {
+    return { ok: false, error: "Invalid region code." };
+  }
+  return { ok: true, region: raw.trim().toUpperCase() };
+}
+
+function parseStrictSearchQuery(raw) {
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Please enter a title to search." };
+  }
+  if (raw.length > MAX_SEARCH_QUERY_LEN) {
+    return {
+      ok: false,
+      error: `Search text must be ${MAX_SEARCH_QUERY_LEN} characters or fewer.`,
+    };
+  }
+  // Remove odd/control characters while keeping letters, digits, spaces, and common title punctuation
+  const cleaned = raw
+    .replace(/[^\p{L}\p{N}\s.,:'"!?\-&()]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) {
+    return { ok: false, error: "Please enter a valid title to search." };
+  }
+  return { ok: true, query: cleaned };
 }
 
 async function getGenreMap(category) {
@@ -155,9 +240,8 @@ async function getGenreMap(category) {
 }
 
 function parseRegion(raw) {
-  if (typeof raw !== "string") return DEFAULT_REGION;
-  const trimmed = raw.trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(trimmed) ? trimmed : DEFAULT_REGION;
+  const parsed = parseStrictRegion(raw);
+  return parsed.ok ? parsed.region : DEFAULT_REGION;
 }
 
 function buildOttWatchUrl(providerName, title) {
@@ -335,6 +419,9 @@ function normalizeItem(
 }
 
 async function fetchDetailAndProvidersSafe(mediaType, id, title, region) {
+  if (!Number.isInteger(id) || id < 1 || id > MAX_ID_VALUE) {
+    return { detail: null, watchProviders: [], warning: null };
+  }
   const [detailRes, providersRes] = await Promise.allSettled([
     tmdb.fetchJson(`/${mediaType}/${id}`, { language: "en-US" }),
     tmdb.fetchJson(`/${mediaType}/${id}/watch/providers`),
@@ -379,6 +466,7 @@ app.get("/api/image", async (req, res) => {
 
   try {
     const upstream = await fetch(`https://image.tmdb.org/t/p/${size}${imgPath}`, {
+      redirect: "error",
       signal: AbortSignal.timeout(8000),
     });
     if (!upstream.ok) {
@@ -422,7 +510,11 @@ app.get("/api/providers", async (req, res) => {
     return res.status(400).json({ error: "Invalid category." });
   }
 
-  const region = parseRegion(req.query.region);
+  const regionCheck = parseStrictRegion(req.query.region);
+  if (!regionCheck.ok) {
+    return res.status(400).json({ error: regionCheck.error });
+  }
+  const region = regionCheck.region;
 
   try {
     const providersRes = await tmdb.fetchJson(`/watch/providers/${category.mediaType}`, {
@@ -484,7 +576,11 @@ app.get("/api/suggest", async (req, res) => {
     return res.status(400).json({ error: "Invalid category." });
   }
 
-  const selectedGenreIds = parseIntList(req.query.genres, MAX_GENRES_PARAM);
+  const genresCheck = parseStrictIntList(req.query.genres, MAX_GENRES_PARAM);
+  if (!genresCheck.ok) {
+    return res.status(400).json({ error: genresCheck.error, code: "INVALID_GENRES" });
+  }
+  const selectedGenreIds = genresCheck.values;
   if (selectedGenreIds.length === 0) {
     return res.status(400).json({
       error: "Please pick at least one type to get suggestions.",
@@ -492,8 +588,23 @@ app.get("/api/suggest", async (req, res) => {
     });
   }
 
-  const excludeSet = new Set(parseIntList(req.query.exclude, MAX_EXCLUDE_PARAM));
-  const region = parseRegion(req.query.region);
+  const excludeCheck = parseStrictIntList(req.query.exclude, MAX_EXCLUDE_PARAM);
+  if (!excludeCheck.ok) {
+    return res.status(400).json({ error: excludeCheck.error, code: "INVALID_EXCLUDE" });
+  }
+  const excludeSet = new Set(excludeCheck.values);
+
+  const pageCheck = parseStrictPage(req.query.page);
+  if (!pageCheck.ok) {
+    return res.status(400).json({ error: pageCheck.error, code: "INVALID_PAGE" });
+  }
+  const startPage = pageCheck.page;
+
+  const regionCheck = parseStrictRegion(req.query.region);
+  if (!regionCheck.ok) {
+    return res.status(400).json({ error: regionCheck.error, code: "INVALID_REGION" });
+  }
+  const region = regionCheck.region;
 
   try {
     const genreResult = await getGenreMap(category);
@@ -515,7 +626,7 @@ app.get("/api/suggest", async (req, res) => {
     // If multiple genres are selected, query AND first so titles matching all
     // selected genres are prioritized even if they are on deeper popularity pages.
     if (selectedGenreIds.length > 1) {
-      for (let page = 1; page <= 2; page += 1) {
+      for (let page = startPage; page <= Math.min(MAX_PAGE_VALUE, startPage + 1); page += 1) {
         try {
           const andRes = await tmdb.fetchJson(category.discoverPath, {
             ...category.discoverParams,
@@ -539,7 +650,7 @@ app.get("/api/suggest", async (req, res) => {
     // Query OR across up to 5 pages to gather partial matches and support "Show another".
     const orQueryValue = selectedGenreIds.join("|");
     let primaryError = null;
-    for (let page = 1; page <= 5; page += 1) {
+    for (let page = startPage; page <= Math.min(MAX_PAGE_VALUE, startPage + 4); page += 1) {
       try {
         const orRes = await tmdb.fetchJson(category.discoverPath, {
           ...category.discoverParams,
@@ -621,18 +732,29 @@ app.get("/api/search", async (req, res) => {
     return res.status(400).json({ error: "Invalid category." });
   }
 
-  const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
-  if (!query) {
-    return res.status(400).json({ error: "Please enter a title to search." });
+  const queryCheck = parseStrictSearchQuery(req.query.q);
+  if (!queryCheck.ok) {
+    return res.status(400).json({ error: queryCheck.error, code: "INVALID_QUERY" });
   }
-  if (query.length > MAX_SEARCH_QUERY_LEN) {
-    return res.status(400).json({
-      error: `Search query must be ${MAX_SEARCH_QUERY_LEN} characters or fewer.`,
-    });
-  }
+  const query = queryCheck.query;
 
-  const selectedGenreIds = parseIntList(req.query.genres, MAX_GENRES_PARAM);
-  const region = parseRegion(req.query.region);
+  const genresCheck = parseStrictIntList(req.query.genres, MAX_GENRES_PARAM);
+  if (!genresCheck.ok) {
+    return res.status(400).json({ error: genresCheck.error, code: "INVALID_GENRES" });
+  }
+  const selectedGenreIds = genresCheck.values;
+
+  const pageCheck = parseStrictPage(req.query.page);
+  if (!pageCheck.ok) {
+    return res.status(400).json({ error: pageCheck.error, code: "INVALID_PAGE" });
+  }
+  const startPage = pageCheck.page;
+
+  const regionCheck = parseStrictRegion(req.query.region);
+  if (!regionCheck.ok) {
+    return res.status(400).json({ error: regionCheck.error, code: "INVALID_REGION" });
+  }
+  const region = regionCheck.region;
 
   try {
     const genreResult = await getGenreMap(category);
@@ -640,10 +762,12 @@ app.get("/api/search", async (req, res) => {
     let stale = genreResult.stale;
 
     const matched = [];
-    const maxPages = category.requiredOriginalLanguage ? 3 : 1;
+    const maxEndPage = category.requiredOriginalLanguage
+      ? Math.min(MAX_PAGE_VALUE, startPage + 2)
+      : startPage;
     let searchError = null;
 
-    for (let page = 1; page <= maxPages; page += 1) {
+    for (let page = startPage; page <= maxEndPage; page += 1) {
       try {
         const searchRes = await tmdb.fetchJson(category.searchPath, {
           query,
